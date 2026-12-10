@@ -74,6 +74,43 @@ test("renderer grafic PNG (test-png-chart.mjs)", () => {
   assert(png.status === 0, `suita PNG a picat (exit ${png.status})`);
 });
 
+// Hermes API (site): auth/garzi, forme de citire, validarea scrierilor, coada + jurnal.
+console.log("\n🔐 Hermes API (site):");
+test("rute Hermes + middleware prezente, fara secrete hardcodate", () => {
+  const routes = ["health", "prices", "instruments", "status", "changes", "alerts/mute", "alerts/unmute", "thresholds/drop", "watchlist/add", "watchlist/remove"];
+  for (const r of routes) assert(existsSync(resolve(root, `app/api/hermes/v1/${r}/route.js`)), `Lipsește ruta ${r}`);
+  const mw = readFileSync(resolve(root, "middleware.js"), "utf8");
+  assert(mw.includes("/api/hermes/:path*") && mw.includes("looksProxied"), "middleware Hermes incomplet");
+  for (const f of ["lib/hermes/auth.mjs", "lib/hermes/handlers.mjs", "lib/hermes/net.mjs", "scripts/hermes-shared.mjs"]) {
+    const t = readFileSync(resolve(root, f), "utf8");
+    assert(!t.includes("sk-ant-") && !/HERMES_(READ|WRITE)_TOKEN\s*=\s*["'`][^"'`]/.test(t), `secret hardcodat in ${f}`);
+  }
+  assert(readFileSync(resolve(root, "lib/hermes/auth.mjs"), "utf8").includes("timingSafeEqual"), "comparatie constant-time lipsa");
+});
+test("docker-compose: token-uri Hermes doar pe site, volum /data montat pe site", () => {
+  const dc = readFileSync(resolve(root, "docker-compose.yml"), "utf8");
+  assert(dc.includes("HERMES_READ_TOKEN=${HERMES_READ_TOKEN:-}") && dc.includes("HERMES_WRITE_TOKEN=${HERMES_WRITE_TOKEN:-}"), "token-urile Hermes nu sunt pasate site-ului");
+  const web = dc.split("bet-alert-worker:")[0];
+  assert(/volumes:\s*\n\s*- alert-data:\/data/.test(web), "site-ul nu monteaza volumul alert-data:/data");
+  const worker = dc.split("bet-alert-worker:")[1] || "";
+  assert(/- HERMES_READ_TOKEN=\s*\n/.test(worker) && /- HERMES_WRITE_TOKEN=\s*\n/.test(worker), "worker-ul nu trebuie sa primeasca token-urile Hermes");
+});
+const hapi = spawnSync(process.execPath, [resolve(root, "scripts/test-hermes-api.mjs")], { encoding: "utf8", timeout: 60000 });
+process.stdout.write(hapi.stdout || "");
+if (hapi.stderr) process.stderr.write(hapi.stderr);
+test("Hermes API (test-hermes-api.mjs)", () => {
+  assert(hapi.status === 0, `suita Hermes API a picat (exit ${hapi.status})`);
+});
+
+// Hermes — partea de worker: aplicarea comenzilor, re-validare, dedup, jurnal, efect in checkPrices.
+console.log("\n⚙️  Hermes (worker):");
+const hwk = spawnSync(process.execPath, [resolve(root, "scripts/test-hermes-worker.mjs")], { encoding: "utf8", timeout: 60000 });
+process.stdout.write(hwk.stdout || "");
+if (hwk.stderr) process.stderr.write(hwk.stderr);
+test("Hermes worker (test-hermes-worker.mjs)", () => {
+  assert(hwk.status === 0, `suita Hermes worker a picat (exit ${hwk.status})`);
+});
+
 console.log("\n" + "═".repeat(45));
 console.log(`  ${p + f} teste | ✅ ${p} | ❌ ${f}`);
 console.log("═".repeat(45) + "\n");

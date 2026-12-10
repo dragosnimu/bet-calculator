@@ -174,6 +174,15 @@ alertele de semnal tehnic.
 - Doar știrile **noi** sunt scorate (dedup + seed la prima pornire), deci costul rămâne mic.
 - **Analiza de sentiment e informativă — nu constituie recomandare de investiție.**
 
+## Hermes API (asistent AI local)
+
+Din v2.11.0, site-ul expune un API de mașină **local** sub `/api/hermes/v1/...` prin care asistentul
+Hermes (același VPS) citește prețurile și starea worker-ului de alerte și poate face câteva schimbări
+controlate (mute/unmute, pragul de scădere, lista urmărită). Autentificare cu două token-uri
+(`HERMES_READ_TOKEN`, `HERMES_WRITE_TOKEN`, ≥ 32 caractere, în `.env`); fără ele API-ul e dezactivat.
+Cererile venite prin nginx sunt respinse, iar vhost-ul public trebuie să conțină
+`location ^~ /api/hermes/ { return 404; }`. Detalii complete: **[docs/HERMES_API.md](docs/HERMES_API.md)**.
+
 ## Variabile de mediu
 
 | Variabilă             | Default           | Descriere                                    |
@@ -192,6 +201,9 @@ alertele de semnal tehnic.
 | `SIGNAL_STRONG_BUY`   | `55`              | Prag scor pentru semnal puternic de cumpărare|
 | `SIGNAL_STRONG_SELL`  | `-55`             | Prag scor pentru semnal puternic de vânzare  |
 | `SIGNAL_COOLDOWN_MIN` | `45`              | Minute între semnale pentru aceeași acțiune  |
+| `HERMES_READ_TOKEN`   | —                 | Token citire Hermes API (≥ 32 car.; gol = API oprit) |
+| `HERMES_WRITE_TOKEN`  | —                 | Token scriere Hermes API (≥ 32 car., diferit) |
+| `HERMES_NOTIFY_TELEGRAM` | `true`         | Anunță pe Telegram schimbările făcute de Hermes |
 
 **Pentru calculator nu e nevoie de nicio cheie API.** Doar alertele Telegram cer token + chat ID (vezi mai sus). Copiază `.env.example` în `.env`.
 

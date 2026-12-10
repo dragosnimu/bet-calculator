@@ -16,6 +16,10 @@ import { dirname } from "path";
 import { renderLineChartPNG } from "./png-chart.mjs";
 import { analyze, emaSeries } from "./ta.mjs";
 import { fetchNews, scoreSentiment, NAME_QUERY } from "./news.mjs";
+import {
+  hermesPaths, listPending, readCommandFile, removeCommandFile, validateCommand, appendChange,
+  hermesConfigOf, resolveDropStep, MAX_WATCH_ADD, MAX_WATCH_REMOVE,
+} from "./hermes-shared.mjs";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
@@ -57,6 +61,14 @@ const TA_CFG = {
 };
 // Verdict de continuare trend, atasat fiecarei alerte de pret (scadere/crestere).
 const VERDICT_MIN_BARS = Number(process.env.VERDICT_MIN_BARS || 30); // bare minime pt. verdict ferm
+
+// Hermes API: comenzi aprobate (mute/unmute, prag scadere, lista urmarita) venite din site prin
+// /data/hermes-inbox/. Worker-ul e singurul care le aplica in starea lui. Notificare Telegram
+// (o linie scurta) la fiecare schimbare aplicata, dezactivabila cu HERMES_NOTIFY_TELEGRAM=false.
+const HERMES = hermesPaths(STATE_FILE);
+const HERMES_NOTIFY = (process.env.HERMES_NOTIFY_TELEGRAM ?? "true") !== "false";
+const HERMES_MAX_PER_RUN = 50;
+const HERMES_RECENT_IDS = 200;
 
 function taArrow(v, eps) { return v > eps ? "↑" : v < -eps ? "↓" : "→"; }
 function taEmaPos(ind) {
@@ -175,8 +187,22 @@ function loadState() {
     return { day: null, updatedAt: null, tgOffset: 0, symbols: {} };
   }
 }
+// Configuratia efectiva a worker-ului (din env), publicata in stare ca s-o poata citi Hermes API.
+// Fara secrete: doar praguri/flag-uri, niciodata token/chat id/chei.
+function runtimeInfo() {
+  return {
+    intervalMin: INTERVAL_MIN, dropStepDefault: DROP_STEP, riseStep: RISE_STEP, tz: TZ,
+    marketOpenHour: OPEN_H, marketCloseHour: CLOSE_H,
+    trendEnabled: TREND_ENABLED, signalEnabled: SIGNAL_ENABLED, announceEnabled: ANNOUNCE_ENABLED,
+    sentimentEnabled: SENTIMENT_ENABLED && HAS_LLM, telegramConfigured: !!(BOT_TOKEN && CHAT_ID),
+    hermesNotify: HERMES_NOTIFY,
+    signal: { strongBuy: TA_CFG.strongBuy, strongSell: TA_CFG.strongSell, minConfirms: TA_CFG.minConfirms, cooldownMin: SIGNAL_COOLDOWN_MIN },
+    extras: EXTRA_INSTRUMENTS.map((e) => ({ symbol: e.symbol, name: e.name, currency: e.currency, dropStep: e.dropStep, riseStep: e.riseStep })),
+  };
+}
 function saveState(state) {
   state.updatedAt = new Date().toISOString();
+  state.runtime = runtimeInfo();
   const dir = dirname(STATE_FILE);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const tmp = `${STATE_FILE}.tmp`;
@@ -626,14 +652,19 @@ async function checkPrices() {
   const all = parseConstituents(indexHtml);
   if (!all.length) { log("Nu am gasit constituenti."); return; }
   all.sort((a, b) => b.weight - a.weight);
-  const top = all.slice(0, 10);
+  // Lista urmarita = top-10 BET − scoase de Hermes + adaugate de Hermes (snapshot de config).
+  const { top, extras } = watchedInstruments(all, loadState());
 
   const quotes = await Promise.all(top.map((c) => fetchQuote(c.symbol)));
   // Instrumente extra (sursa proprie, ex. Yahoo pt. 4GLD). La esec de retea -> quote null -> skip.
-  const extraQuotes = await Promise.all(EXTRA_INSTRUMENTS.map((e) => fetchYahooQuote(e.yahooSymbol)));
-  EXTRA_INSTRUMENTS.forEach((e, i) => { if (!extraQuotes[i]) log(`Extra ${e.symbol}: quote indisponibil — skip in acest tick.`); });
+  const extraQuotes = await Promise.all(extras.map((e) => fetchYahooQuote(e.yahooSymbol)));
+  extras.forEach((e, i) => { if (!extraQuotes[i]) log(`Extra ${e.symbol}: quote indisponibil — skip in acest tick.`); });
 
   let state = loadState();
+  // O comanda Hermes "watch_remove" poate fi aplicata in timpul fetch-urilor: re-verificam pe starea
+  // proaspata ca sa nu re-cream intrarea unui instrument tocmai scos.
+  const removedNow = new Set(hermesConfig(state).watchRemove);
+  for (const sym of removedNow) if (Object.prototype.hasOwnProperty.call(state.symbols, sym)) delete state.symbols[sym];
   const today = todayStr();
   if (state.day !== today) {
     log(`Zi noua de tranzactionare (${today}) — resetez alertele si istoricul.`);
@@ -647,18 +678,23 @@ async function checkPrices() {
   const nowISO = new Date().toISOString();
   const nowMs = Date.now();
 
-  // Actiuni BVB: praguri globale, moneda RON.
-  const bvbCfg = { dropStep: DROP_STEP, riseStep: RISE_STEP, currency: "RON", extra: false };
-  top.forEach((c, i) => processInstrument(c, quotes[i], bvbCfg, state, nowISO, nowMs, out));
+  // Actiuni BVB: prag global (env sau override Hermes) / per simbol (override Hermes), moneda RON.
+  top.forEach((c, i) => {
+    if (removedNow.has(c.symbol)) return;
+    const bvbCfg = { dropStep: effectiveDropStep(state, c.symbol, false), riseStep: RISE_STEP, currency: "RON", extra: false };
+    processInstrument(c, quotes[i], bvbCfg, state, nowISO, nowMs, out);
+  });
 
   // Instrumente extra: praguri si moneda proprii (moneda confirmata din quote cand exista).
-  EXTRA_INSTRUMENTS.forEach((e, i) => {
+  extras.forEach((e, i) => {
+    if (removedNow.has(e.symbol)) return;
     const q = extraQuotes[i];
-    const cfg = { dropStep: e.dropStep, riseStep: e.riseStep, currency: (q && q.currency) || e.currency, extra: true };
+    const cfg = { dropStep: effectiveDropStep(state, e.symbol, true, e.dropStep), riseStep: e.riseStep, currency: (q && q.currency) || e.currency, extra: true };
     processInstrument({ symbol: e.symbol, name: e.name }, q, cfg, state, nowISO, nowMs, out);
   });
 
   const { alerts, riseAlerts, trendAlerts, signalAlerts } = out;
+  state.lastPriceCheckAt = nowISO;
   saveState(state);
 
   for (const a of alerts) await emitPriceAlert(a, "down");
@@ -721,14 +757,199 @@ async function checkPrices() {
     log(`Verificat ${top.length} actiuni — nicio alerta noua.`);
 }
 
+// ---------- Hermes API: config efectiva + aplicarea comenzilor din inbox ----------
+const hermesConfig = (state) => hermesConfigOf(state);
+// Prag de scadere efectiv: override per simbol > override global (doar actiuni BVB) > env.
+function effectiveDropStep(state, sym, extra, extraDefault) {
+  return resolveDropStep(hermesConfig(state), sym, { extra, extraDefault, globalDefault: DROP_STEP });
+}
+// top-10 BET (minus scoase) + adaugate de Hermes; extra (4GLD) minus scoase.
+function watchedInstruments(all, state) {
+  const c = hermesConfig(state);
+  const removed = new Set(c.watchRemove);
+  const top = all.slice(0, 10).filter((x) => !removed.has(x.symbol)).map(({ symbol, name }) => ({ symbol, name }));
+  const extraSyms = new Set(EXTRA_INSTRUMENTS.map((e) => e.symbol));
+  for (const sym of c.watchAdd) {
+    if (removed.has(sym) || extraSyms.has(sym) || top.some((x) => x.symbol === sym)) continue;
+    const known = all.find((x) => x.symbol === sym);
+    top.push({ symbol: sym, name: known?.name || state.symbols?.[sym]?.name || sym });
+  }
+  const extras = EXTRA_INSTRUMENTS.filter((e) => !removed.has(e.symbol));
+  return { top, extras };
+}
+// Toate simbolurile "urmarite" cunoscute acum (pentru validarea comenzilor).
+function knownWatched(state) {
+  const c = hermesConfig(state);
+  const set = new Set(Object.keys(state.symbols || {}));
+  for (const s of c.watchAdd) set.add(s);
+  for (const e of EXTRA_INSTRUMENTS) set.add(e.symbol);
+  for (const s of c.watchRemove) set.delete(s);
+  return set;
+}
+// Re-armeaza treapta de scadere pe noul prag (fara alerta retroactiva pentru nivelul deja atins).
+function rearmDrop(s, step) {
+  const down = -(s.dropPct ?? 0);
+  s.lastAlerted = down >= step ? Math.floor(down / step) : 0;
+}
+const fmtPct = (v) => `${String(v).replace(".", ",")}%`;
+
+// Aplica o comanda validata pe `state` (in loc). Returneaza { status, reason?, before?, after?, note? }.
+function applyOne(state, cmd, verified) {
+  const c = hermesConfig(state);
+  const has = (sym) => Object.prototype.hasOwnProperty.call(state.symbols, sym);
+  const extraSyms = new Set(EXTRA_INSTRUMENTS.map((e) => e.symbol));
+  switch (cmd.type) {
+    case "mute":
+    case "unmute": {
+      const mute = cmd.type === "mute";
+      const targets = cmd.symbol === "ALL" ? Object.keys(state.symbols) : [cmd.symbol];
+      if (cmd.symbol !== "ALL" && !has(cmd.symbol)) return { status: "rejected", reason: "instrument necunoscut sau inca fara date in worker" };
+      for (const sym of targets) {
+        const s = state.symbols[sym];
+        s.muted = mute;
+        if (!mute) s.lastAlerted = 0; // ca /reset din Telegram
+      }
+      const label = cmd.symbol === "ALL" ? "toate instrumentele" : cmd.symbol;
+      return { status: "applied", after: { muted: mute, count: targets.length },
+        note: `${mute ? "alerte oprite" : "alerte reactivate"} pentru ${label}` };
+    }
+    case "set_drop_threshold": {
+      const cfg = (state.config ||= {});
+      if (cmd.symbol) {
+        if (!knownWatched(state).has(cmd.symbol)) return { status: "rejected", reason: "instrumentul nu e in lista urmarita" };
+        const isExtra = extraSyms.has(cmd.symbol);
+        const extraDef = EXTRA_INSTRUMENTS.find((e) => e.symbol === cmd.symbol)?.dropStep;
+        const before = effectiveDropStep(state, cmd.symbol, isExtra, extraDef);
+        cfg.dropStepBySymbol = { ...hermesConfig(state).dropStepBySymbol };
+        if (cmd.pct == null) delete cfg.dropStepBySymbol[cmd.symbol];
+        else cfg.dropStepBySymbol[cmd.symbol] = cmd.pct;
+        const after = effectiveDropStep(state, cmd.symbol, isExtra, extraDef);
+        if (has(cmd.symbol)) rearmDrop(state.symbols[cmd.symbol], after);
+        return { status: "applied", before: { dropPct: before }, after: { dropPct: after },
+          note: `prag scădere ${cmd.symbol} = ${fmtPct(after)}${cmd.pct == null ? " (implicit)" : ""}` };
+      }
+      const before = c.dropStep ?? DROP_STEP;
+      if (cmd.pct == null) delete cfg.dropStep; else cfg.dropStep = cmd.pct;
+      const after = hermesConfig(state).dropStep ?? DROP_STEP;
+      for (const [sym, s] of Object.entries(state.symbols)) {
+        if (s.extra || Object.prototype.hasOwnProperty.call(c.dropStepBySymbol, sym)) continue;
+        rearmDrop(s, after);
+      }
+      return { status: "applied", before: { dropPct: before }, after: { dropPct: after },
+        note: `prag scădere global (acțiuni BVB) = ${fmtPct(after)}${cmd.pct == null ? " (implicit)" : ""}` };
+    }
+    case "watch_add": {
+      const cfg = (state.config ||= {});
+      if (c.watchRemove.includes(cmd.symbol)) {
+        cfg.watchRemove = c.watchRemove.filter((x) => x !== cmd.symbol);
+        return { status: "applied", note: `${cmd.symbol} readăugat în lista urmărită` };
+      }
+      if (knownWatched(state).has(cmd.symbol)) return { status: "applied", note: `${cmd.symbol} era deja urmărit`, noop: true };
+      if (!verified) return { status: "rejected", reason: "simbolul nu a fost gasit pe bvb.ro (sau bvb.ro indisponibil)" };
+      if (c.watchAdd.length >= MAX_WATCH_ADD) return { status: "rejected", reason: `limita de ${MAX_WATCH_ADD} instrumente adaugate atinsa` };
+      cfg.watchAdd = [...c.watchAdd, cmd.symbol];
+      return { status: "applied", note: `${cmd.symbol} adăugat în lista urmărită (de la următoarea verificare)` };
+    }
+    case "watch_remove": {
+      const cfg = (state.config ||= {});
+      if (!knownWatched(state).has(cmd.symbol)) return { status: "rejected", reason: "instrumentul nu e in lista urmarita" };
+      if (c.watchAdd.includes(cmd.symbol)) cfg.watchAdd = c.watchAdd.filter((x) => x !== cmd.symbol);
+      else {
+        if (c.watchRemove.length >= MAX_WATCH_REMOVE) return { status: "rejected", reason: `limita de ${MAX_WATCH_REMOVE} instrumente scoase atinsa` };
+        cfg.watchRemove = [...c.watchRemove, cmd.symbol];
+      }
+      if (has(cmd.symbol)) delete state.symbols[cmd.symbol];
+      return { status: "applied", note: `${cmd.symbol} scos din lista urmărită` };
+    }
+    default:
+      return { status: "rejected", reason: "tip necunoscut" };
+  }
+}
+
+// Citeste inbox-ul, re-valideaza fiecare comanda, o aplica, salveaza starea, sterge fisierele,
+// scrie jurnalul si (optional) anunta pe Telegram. Apelata din telegramLoop, secvential inainte de
+// pollTelegram, deci nu se suprapune cu read-modify-write-ul lui pollTelegram; sectiunea
+// load->apply->save e sincrona, deci nu se intrepatrunde nici cu checkPrices/checkNews.
+async function applyHermesCommands() {
+  const files = listPending(HERMES.inbox).slice(0, HERMES_MAX_PER_RUN);
+  if (!files.length) return [];
+
+  // 1) Parse + re-validare (fisierele nu sunt de incredere nici daca vin de la site).
+  const ENVELOPE = new Set(["v", "id", "ts", "source", "type", "symbol", "pct"]);
+  const items = files.map((name) => {
+    const raw = readCommandFile(HERMES.inbox, name);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { name, id: null, cmd: null, error: "JSON invalid" };
+    const idOk = typeof raw.id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(raw.id);
+    const id = idOk ? raw.id : null;
+    if (!idOk) return { name, id, cmd: null, error: "id invalid" };
+    if (raw.v !== 1 || raw.source !== "hermes" || Object.keys(raw).some((k) => !ENVELOPE.has(k))) return { name, id, cmd: null, error: "format de comanda invalid" };
+    const { type, symbol, pct } = raw;
+    const v = validateCommand({ type, ...(symbol !== undefined ? { symbol } : {}), ...(pct !== undefined ? { pct } : {}) });
+    return { name, id, cmd: v.ok ? v.cmd : null, error: v.ok ? null : v.error };
+  });
+
+  // 2) Verificare de existenta pe bvb.ro (doar host-ul permis) pentru simbolurile noi — INAINTE de
+  //    sectiunea sincrona, ca sa nu tinem starea incarcata peste un await.
+  const snap = loadState();
+  const known = knownWatched(snap);
+  const removed = new Set(hermesConfig(snap).watchRemove);
+  const verified = new Set();
+  for (const it of items) {
+    if (it.cmd?.type !== "watch_add" || known.has(it.cmd.symbol) || removed.has(it.cmd.symbol) || verified.has(it.cmd.symbol)) continue;
+    if (EXTRA_INSTRUMENTS.some((e) => e.symbol === it.cmd.symbol)) continue;
+    const q = await fetchQuote(it.cmd.symbol);
+    if (q && (q.ref != null || q.last != null)) verified.add(it.cmd.symbol);
+  }
+
+  // 3) Sectiune sincrona: load -> apply -> save.
+  const state = loadState();
+  state.symbols ||= {};
+  const h = (state.hermes ||= {});
+  const recent = new Set(Array.isArray(h.recentIds) ? h.recentIds : []);
+  const results = [];
+  for (const it of items) {
+    if (it.id && recent.has(it.id)) { results.push({ ...it, res: { status: "duplicate" } }); continue; }
+    const res = it.cmd ? applyOne(state, it.cmd, verified.has(it.cmd.symbol)) : { status: "rejected", reason: it.error || "comanda invalida" };
+    if (it.id) recent.add(it.id);
+    results.push({ ...it, res });
+  }
+  const nowISO = new Date().toISOString();
+  h.recentIds = [...recent].slice(-HERMES_RECENT_IDS);
+  h.lastAppliedAt = nowISO;
+  h.appliedTotal = (h.appliedTotal || 0) + results.filter((r) => r.res.status === "applied").length;
+  h.last = results.slice(-10).map((r) => ({ id: r.id, type: r.cmd?.type ?? null, symbol: r.cmd?.symbol ?? null, status: r.res.status, at: nowISO }));
+  saveState(state);
+
+  // 4) Dupa salvare: stergem fisierele si scriem jurnalul (applied/rejected).
+  for (const r of results) {
+    removeCommandFile(HERMES.inbox, r.name);
+    if (r.res.status === "duplicate") continue;
+    appendChange(HERMES.log, {
+      event: r.res.status === "applied" ? "applied" : "rejected", id: r.id,
+      type: r.cmd?.type ?? null, symbol: r.cmd?.symbol ?? null, pct: r.cmd?.pct ?? null,
+      ...(r.res.reason ? { reason: r.res.reason } : {}), ...(r.res.note ? { note: r.res.note } : {}),
+      ...(r.res.before ? { before: r.res.before } : {}), ...(r.res.after ? { after: r.res.after } : {}),
+    });
+    log(`Hermes ${r.res.status}: ${r.cmd?.type ?? "?"} ${r.cmd?.symbol ?? ""} ${r.res.reason || r.res.note || ""}`);
+  }
+
+  // 5) Notificare Telegram: o linie scurta per schimbare aplicata (fara no-op/respinse).
+  const lines = results.filter((r) => r.res.status === "applied" && !r.res.noop && r.res.note).map((r) => `⚙️ Hermes: ${esc(r.res.note)}`);
+  if (HERMES_NOTIFY && lines.length) await tgSend(lines.join("\n"));
+  return results.map((r) => ({ id: r.id, type: r.cmd?.type ?? null, symbol: r.cmd?.symbol ?? null, ...r.res }));
+}
+
 // ---------- Bucle ----------
 async function priceLoop() {
   try { await checkAnnouncements(); } catch (e) { log("checkAnnouncements err:", e.message); }
   try { await checkNews(); } catch (e) { log("checkNews err:", e.message); }
   try { await checkPrices(); } catch (e) { log("checkPrices err:", e.message); }
+  try { const st = loadState(); st.lastCycleAt = new Date().toISOString(); saveState(st); } catch (e) { log("lastCycleAt err:", e.message); }
   setTimeout(priceLoop, INTERVAL_MIN * 60 * 1000);
 }
 async function telegramLoop() {
+  // Comenzile Hermes se aplica aici (la ~1-11 s), secvential cu pollTelegram.
+  try { await applyHermesCommands(); } catch (e) { log("applyHermesCommands err:", e.message); }
   await pollTelegram();
   setTimeout(telegramLoop, 1000);
 }
@@ -742,4 +963,5 @@ if (isMain) {
   telegramLoop();
 }
 
-export { checkPrices, checkAnnouncements, checkNews, parseReports, isMarketOpen, todayStr, parseConstituents, loadState, saveState, computeTrend, taVerdict, taStance, fetchYahooQuote, processInstrument, emitPriceAlert, EXTRA_INSTRUMENTS };
+export { checkPrices, checkAnnouncements, checkNews, parseReports, isMarketOpen, todayStr, parseConstituents, loadState, saveState, computeTrend, taVerdict, taStance, fetchYahooQuote, processInstrument, emitPriceAlert, EXTRA_INSTRUMENTS,
+  applyHermesCommands, effectiveDropStep, watchedInstruments, hermesConfig };

@@ -83,6 +83,8 @@ Docker. Site-ul e expus pe portul host **3001**; worker-ul nu expune porturi.
 | `scripts/news.mjs` | Preluare știri (Google News RSS) + scorare sentiment (Claude API) |
 | `scripts/png-chart.mjs` | Generator de grafic linie → PNG, doar cu `zlib` |
 | `scripts/test.mjs` | Teste pre-deploy (structură, dependențe, Docker, securitate) |
+| `app/api/hermes/v1/**`, `lib/hermes/*`, `middleware.js` | **Hermes API** (local, cu token) — vezi [docs/HERMES_API.md](docs/HERMES_API.md) |
+| `scripts/hermes-shared.mjs` | Cod comun site + worker pentru comenzile Hermes (validare, inbox atomic, jurnal) |
 | `scripts/health-check.mjs` | Health check post-deploy |
 | `dockerfile` | Build multi-stage; imaginea rulează atât site-ul cât și worker-ul |
 | `docker-compose.yml` | Cele 2 servicii + volumul de stare + variabilele de mediu |
@@ -226,6 +228,8 @@ Toate se pun în `.env` (copiază din `.env.example`).
 | `SENTIMENT_MIN_ABS` | `0.5` | Prag \|scor\| pentru alertă de sentiment |
 | `NEWS_LOOKBACK_DAYS` | `3` | Câte zile în urmă se caută știri |
 | `NEWS_EVERY_TICKS` | `4` | La câte tick-uri se verifică știrile (4 ≈ o dată/oră) |
+| `HERMES_READ_TOKEN` / `HERMES_WRITE_TOKEN` | — | Token-uri Hermes API (site; ≥ 32 caractere, diferite). Goale ⇒ API dezactivat |
+| `HERMES_NOTIFY_TELEGRAM` | `true` | Worker-ul anunță pe Telegram (o linie) schimbările aplicate de Hermes |
 
 ---
 
@@ -256,6 +260,12 @@ Fișier JSON partajat, scris atomic (temp + rename). Structură (simplificat):
 
 Scrierile concurente (worker vs. comenzi Telegram) sunt gestionate prin **reload + merge** pe câmpuri
 proprii, ca să nu se suprascrie reciproc.
+
+Din v2.11.0 starea mai conține `config` (override-uri Hermes: prag global / per simbol, instrumente
+adăugate / scoase), `hermes` (ultimele comenzi aplicate), `runtime` (configurația efectivă a
+worker-ului, fără secrete), `lastPriceCheckAt`, `lastCycleAt`. **Doar worker-ul scrie starea**; site-ul
+o citește și pune comenzile Hermes în `/data/hermes-inbox/` (fișiere atomice), aplicate de worker;
+jurnalul e `/data/hermes-changes.jsonl`. Detalii: [docs/HERMES_API.md](docs/HERMES_API.md) §4.
 
 ---
 
@@ -320,6 +330,7 @@ buclele doar când e executat direct (poate fi importat în teste).
 | 2.5 | **Faza 1** — motor de analiză tehnică + semnale STRONG_BUY/SELL cu grafic adnotat |
 | 2.6 | **Faza 2** — anunțuri oficiale BVB + fundamentale |
 | 2.7 | **Faza 3** — sentiment din știri (Google News + Claude API) |
+| 2.11 | **Hermes API** — API local cu token (citire prețuri/stare worker; mute, prag scădere, listă urmărită) |
 
 ---
 
