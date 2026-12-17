@@ -16,9 +16,23 @@ services:
       - ALERT_STATE_FILE=/data/alert-state.json
       - HERMES_READ_TOKEN=${HERMES_READ_TOKEN:-}
       - HERMES_WRITE_TOKEN=${HERMES_WRITE_TOKEN:-}
+      # Site-ul nu foloseste secretele worker-ului (le-ar primi altfel prin env_file .env).
+      - TELEGRAM_BOT_TOKEN=
+      - TELEGRAM_CHAT_ID=
+      - ANTHROPIC_API_KEY=
     # Site-ul citeste starea worker-ului si scrie comenzi Hermes in /data/hermes-inbox (nu in starea worker-ului).
     volumes:
       - alert-data:/data
+    # Hardening: fara escaladare de privilegii, fara capabilitati Linux, FS radacina read-only
+    # (scrieri doar in volumul /data si in tmpfs-urile de mai jos).
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+      - /app/.next/cache:size=64m,uid=1001,gid=1001,mode=0755
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/"]
       interval: 30s
@@ -37,6 +51,8 @@ services:
         max-file: "3"
 
   # Worker de alerte: verifica preturile la 15 min (cat e bursa deschisa) si trimite pe Telegram.
+  # Kill-switch: ALERTS_ENABLED (implicit OPRIT). Oprit => worker idle, fara fetch-uri si fara
+  # niciun mesaj Telegram. Pornire: ALERTS_ENABLED=true in .env, apoi docker compose up -d.
   bet-alert-worker:
     build:
       context: .
@@ -48,6 +64,7 @@ services:
       - .env
     environment:
       - NODE_ENV=production
+      - ALERTS_ENABLED=${ALERTS_ENABLED:-false}
       - ALERT_STATE_FILE=/data/alert-state.json
       - ALERT_INTERVAL_MIN=${ALERT_INTERVAL_MIN:-15}
       - ALERT_DROP_STEP=${ALERT_DROP_STEP:-3}
@@ -81,6 +98,15 @@ services:
       - HERMES_WRITE_TOKEN=
     volumes:
       - alert-data:/data
+    # Hardening: fara escaladare de privilegii, fara capabilitati Linux, FS radacina read-only
+    # (scrieri doar in volumul /data si in tmpfs-urile de mai jos).
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     # Worker-ul nu e server web -> dezactivam healthcheck-ul HTTP mostenit din Dockerfile.
     healthcheck:
       disable: true

@@ -76,11 +76,11 @@ test("renderer grafic PNG (test-png-chart.mjs)", () => {
 
 // Hermes API (site): auth/garzi, forme de citire, validarea scrierilor, coada + jurnal.
 console.log("\n🔐 Hermes API (site):");
-test("rute Hermes + middleware prezente, fara secrete hardcodate", () => {
+test("rute Hermes + proxy (fost middleware) prezente, fara secrete hardcodate", () => {
   const routes = ["health", "prices", "instruments", "status", "changes", "alerts/mute", "alerts/unmute", "thresholds/drop", "watchlist/add", "watchlist/remove"];
   for (const r of routes) assert(existsSync(resolve(root, `app/api/hermes/v1/${r}/route.js`)), `Lipsește ruta ${r}`);
-  const mw = readFileSync(resolve(root, "middleware.js"), "utf8");
-  assert(mw.includes("/api/hermes/:path*") && mw.includes("looksProxied"), "middleware Hermes incomplet");
+  const mw = readFileSync(resolve(root, "proxy.js"), "utf8"); // Next 16: middleware.js -> proxy.js
+  assert(mw.includes("/api/hermes/:path*") && mw.includes("looksProxied"), "proxy Hermes incomplet");
   for (const f of ["lib/hermes/auth.mjs", "lib/hermes/handlers.mjs", "lib/hermes/net.mjs", "scripts/hermes-shared.mjs"]) {
     const t = readFileSync(resolve(root, f), "utf8");
     assert(!t.includes("sk-ant-") && !/HERMES_(READ|WRITE)_TOKEN\s*=\s*["'`][^"'`]/.test(t), `secret hardcodat in ${f}`);
@@ -109,6 +109,49 @@ process.stdout.write(hwk.stdout || "");
 if (hwk.stderr) process.stderr.write(hwk.stderr);
 test("Hermes worker (test-hermes-worker.mjs)", () => {
   assert(hwk.status === 0, `suita Hermes worker a picat (exit ${hwk.status})`);
+});
+
+// Kill-switch ALERTS_ENABLED: oprit => zero fetch/Telegram, worker idle in viata; pornit => neschimbat.
+console.log("\n🛑 Worker (kill-switch ALERTS_ENABLED):");
+const kill = spawnSync(process.execPath, [resolve(root, "scripts/test-worker-killswitch.mjs")], { encoding: "utf8", timeout: 90000 });
+process.stdout.write(kill.stdout || "");
+if (kill.stderr) process.stderr.write(kill.stderr);
+test("kill-switch alerte (test-worker-killswitch.mjs)", () => {
+  assert(kill.status === 0, `suita kill-switch a picat (exit ${kill.status})`);
+});
+test("docker-compose: alertele OPRITE implicit pe worker", () => {
+  const worker = readFileSync(resolve(root, "docker-compose.yml"), "utf8").split("bet-alert-worker:")[1] || "";
+  assert(worker.includes("ALERTS_ENABLED=${ALERTS_ENABLED:-false}"), "worker-ul trebuie sa aiba ALERTS_ENABLED=${ALERTS_ENABLED:-false}");
+});
+
+// Flux necontrolat titluri RSS -> LLM -> Telegram: sanitizare, allowlist link-uri, rezumat fara link-uri.
+console.log("\n📰 News (securitate):");
+const newsSec = spawnSync(process.execPath, [resolve(root, "scripts/test-news-security.mjs")], { encoding: "utf8", timeout: 60000 });
+process.stdout.write(newsSec.stdout || "");
+if (newsSec.stderr) process.stderr.write(newsSec.stderr);
+test("regresie securitate news (test-news-security.mjs)", () => {
+  assert(newsSec.status === 0, `suita news a picat (exit ${newsSec.status})`);
+});
+
+console.log("\n🐳 Container / Next 16 (regresii):");
+test("proxy.js exporta `proxy` (Next 16), middleware.js nu mai exista", () => {
+  const px = readFileSync(resolve(root, "proxy.js"), "utf8");
+  assert(/export\s+(async\s+)?function\s+proxy\s*\(/.test(px), "proxy.js trebuie sa exporte functia `proxy`");
+  assert(!existsSync(resolve(root, "middleware.js")), "middleware.js si proxy.js simultan => Next 16 da eroare la build");
+  assert(!/runtime\s*[:=]\s*["']edge["']/.test(px), "proxy-ul trebuie sa ruleze pe Node (edge nu e suportat in Next 16)");
+});
+test(".dockerignore exclude secretele locale si .git", () => {
+  const di = readFileSync(resolve(root, ".dockerignore"), "utf8").split(/\r?\n/).map((l) => l.trim());
+  for (const e of [".env", ".git", "node_modules", "**/token*.txt", "**/telegram*.txt", "*.jpeg"]) assert(di.includes(e), `.dockerignore nu contine ${e}`);
+});
+test("docker-compose: healthcheck web pe 127.0.0.1 (localhost -> ::1, Next asculta doar IPv4)", () => {
+  const web = (readFileSync(resolve(root, "docker-compose.yml"), "utf8").split("bet-alert-worker:")[0]) || "";
+  assert(web.includes("http://127.0.0.1:3000/"), "healthcheck-ul web trebuie sa foloseasca 127.0.0.1");
+});
+test("worker: kill-switch fail-closed in cod (default oprit fara variabila)", () => {
+  const w = readFileSync(resolve(root, "scripts/price-alert-worker.mjs"), "utf8");
+  assert(w.includes("parseAlertsEnabled(process.env.ALERTS_ENABLED)"), "ALERTS_ENABLED nu e citit prin parseAlertsEnabled");
+  assert(/isMain\s*&&\s*!ALERTS_ENABLED/.test(w), "ramura idle (isMain && !ALERTS_ENABLED) lipseste");
 });
 
 console.log("\n" + "═".repeat(45));

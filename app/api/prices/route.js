@@ -7,7 +7,7 @@
 //     Fallback: "Ultimul pret" (ultima tranzactie) -> "Pret ref." (din tabelul indicelui).
 export const dynamic = "force-dynamic";
 
-const APP_VERSION = "2.11.0";
+const APP_VERSION = "2.12.0";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 const INDEX_URL = "https://bvb.ro/FinancialInstruments/Indices/IndicesProfiles.aspx?i=BET";
@@ -128,7 +128,8 @@ export async function GET() {
     const msg =
       e.name === "TimeoutError" || e.name === "AbortError"
         ? "Timeout: BVB nu a răspuns la timp."
-        : e.message;
-    return Response.json({ error: msg }, { status: 504 });
+        : "Eroare la preluarea datelor BVB."; // fara detalii interne in raspunsul public
+    if (msg !== "Timeout: BVB nu a răspuns la timp.") console.error("/api/prices:", e?.message);
+    return Response.json({ error: msg }, { status: 504, headers: { "Cache-Control": "no-store" } });
   }
 }

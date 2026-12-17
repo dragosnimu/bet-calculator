@@ -15,11 +15,19 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "
 import { dirname } from "path";
 import { renderLineChartPNG } from "./png-chart.mjs";
 import { analyze, emaSeries } from "./ta.mjs";
-import { fetchNews, scoreSentiment, NAME_QUERY } from "./news.mjs";
+import { fetchNews, scoreSentiment, NAME_QUERY, safeNewsLink, truncateCp } from "./news.mjs";
 import {
   hermesPaths, listPending, readCommandFile, removeCommandFile, validateCommand, appendChange,
   hermesConfigOf, resolveDropStep, MAX_WATCH_ADD, MAX_WATCH_REMOVE,
 } from "./hermes-shared.mjs";
+
+// Kill-switch global: doar "true"/"1"/"yes" (case-insensitive) pornesc alertele; orice altceva
+// (inclusiv lipsa variabilei) = OPRIT (fail-closed). Cand e oprit, worker-ul nu face niciun
+// fetch extern si nu trimite niciun mesaj Telegram — doar ramane in viata, idle.
+export function parseAlertsEnabled(v) {
+  return ["true", "1", "yes"].includes(String(v ?? "").trim().toLowerCase());
+}
+const ALERTS_ENABLED = parseAlertsEnabled(process.env.ALERTS_ENABLED);
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
@@ -171,6 +179,8 @@ const DETAIL_URL = (s) =>
 // Escapa caracterele periculoase pentru HTML (parse_mode:'HTML' la Telegram), in ordinea
 // corecta (& intai, apoi < si >), aplicat pe TOATE valorile dinamice inainte de inserare.
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// Pentru valori puse in atribute HTML (href="..."): escapam si ghilimelele.
+const escAttr = (s) => esc(s).replace(/"/g, "&quot;");
 const stripTags = (s) => s.replace(/<[^>]*>/g, "").trim();
 const toNum = (s) => {
   const v = parseFloat(String(s).trim().replace(/\./g, "").replace(",", "."));
@@ -346,6 +356,7 @@ async function tgAnswer(callbackId, text) {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerCallbackQuery`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ callback_query_id: callbackId, text, show_alert: false }),
+      signal: AbortSignal.timeout(15000),
     });
   } catch (e) { log("answerCallback fail:", e.message); }
 }
@@ -554,7 +565,10 @@ async function checkNews() {
         `${esc(name)}\n` +
         `Scor sentiment: <b>${senti.score >= 0 ? "+" : ""}${senti.score.toFixed(2)}</b>\n` +
         `${esc(senti.summary)}\n\n` +
-        fresh.slice(0, 3).map((f) => `• <a href="${esc(f.link)}">${esc(f.title.slice(0, 90))}</a>`).join("\n") +
+        fresh.slice(0, 3).map((f) => {
+          const href = safeNewsLink(f.link); // doar https://news.google.com/...
+          return href ? `• <a href="${escAttr(href)}">${esc(truncateCp(f.title, 90))}</a>` : `• ${esc(truncateCp(f.title, 90))}`;
+        }).join("\n") +
         `\n\n<i>Analiză de sentiment informativă — nu constituie recomandare.</i>`;
       await tgSend(text);
     }
@@ -956,7 +970,13 @@ async function telegramLoop() {
 
 // Ruleaza buclele doar cand scriptul e executat direct (nu cand e importat in teste).
 const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1].replace(/\\/g, "/")}`;
-if (isMain) {
+if (isMain && !ALERTS_ENABLED) {
+  // Idle: fara bucle, fara fetch, fara Telegram. Nu iesim (restart: unless-stopped => crash-loop);
+  // un timer lung tine procesul in viata. SIGTERM (docker stop) il opreste curat.
+  log("Alerte OPRITE (ALERTS_ENABLED != true/1/yes) — worker idle: fara fetch-uri externe, fara mesaje Telegram.");
+  setInterval(() => {}, 2 ** 31 - 1);
+  for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => process.exit(0));
+} else if (isMain) {
   log(`Worker alerte pornit. Interval=${INTERVAL_MIN}min, prag scadere=-${DROP_STEP}% / crestere=+${RISE_STEP}%, program=${OPEN_H}:00-${CLOSE_H}:00 ${TZ}`);
   log(BOT_TOKEN && CHAT_ID ? "Telegram: configurat." : "Telegram: NECONFIGURAT (mod dry-run, alertele apar doar in log).");
   priceLoop();

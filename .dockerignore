@@ -1,10 +1,38 @@
+# Build local / dependinte (se reinstaleaza in imagine din package-lock.json)
 node_modules
 .next
+out
 .git
+.gitignore
 *.md
-.env
+docs
 .DS_Store
+Thumbs.db
+*.log
 docker-compose.yml
+dockerfile
+Dockerfile
+.dockerignore
+
+# Secrete locale — NU intra niciodata in contextul de build / imagine
+.env
+.env.*
+!.env.example
+**/token*.txt
+**/telegram*.txt
+**/*.pem
+**/*.key
+
+# Capturi de ecran / imagini locale (ex. "BVB 2026-06-30.jpeg"); public/ ramane inclus
+*.jpeg
+*.jpg
+*.png
+
+# Setari/agenti Claude Code (nefolosite in imagine)
+.claude
+
+# Dump-uri temporare si teste (nu ruleaza in productie)
 scripts/_*.html
-scripts/test.mjs
+scripts/_*.mjs
+scripts/test*.mjs
 scripts/health-check.mjs

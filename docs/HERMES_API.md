@@ -18,7 +18,7 @@ Site-ul e **public, fără login**, deci API-ul are mai multe straturi:
 | Activare | `HERMES_READ_TOKEN` / `HERMES_WRITE_TOKEN` lipsă sau **< 32 caractere** ⇒ API **dezactivat** (`404`). Dacă cele două token-uri sunt identice, scrierea e dezactivată. |
 | Autentificare | `Authorization: Bearer <token>`. Comparație constant-time (SHA-256 + `crypto.timingSafeEqual`). |
 | Autorizare | `GET` acceptă oricare token. Scrierile (`POST`) doar `HERMES_WRITE_TOKEN`; token-ul de citire pe o scriere ⇒ `403`. |
-| Rețea | Hermes apelează direct `http://127.0.0.1:3001`. Orice cerere cu `X-Real-IP`, `Forwarded`, `X-Forwarded-For` cu IP public sau lanț (`a, b`), ori cu `Host` non-loopback ⇒ `404`. Verificarea rulează și în `middleware.js` (tot `/api/hermes/*`), și în fiecare handler. |
+| Rețea | Hermes apelează direct `http://127.0.0.1:3001`. Orice cerere cu `X-Real-IP`, `Forwarded`, `X-Forwarded-For` cu IP public sau lanț (`a, b`), ori cu `Host` non-loopback ⇒ `404`. Verificarea rulează și în `proxy.js` (Next 16, fostul middleware) (tot `/api/hermes/*`), și în fiecare handler. |
 | nginx | Blocul `location ^~ /api/hermes/ { return 404; }` în vhost-ul public (vezi §6). |
 | Input | Doar JSON (`Content-Type: application/json`), max **1024 octeți**, câmpuri necunoscute respinse, simboluri `^[A-Z0-9]{1,5}$`, praguri în `[0.5, 20]`%. |
 | Secrete | Răspunsurile nu conțin niciodată token-ul/chat id-ul Telegram, chei API sau alte variabile de mediu. |
@@ -58,6 +58,11 @@ Toate scrierile răspund `202`:
 { "id": "…uuid…", "status": "queued", "command": { "type": "mute", "symbol": "TLV" }, "queuedAt": "…", "note": "…" }
 ```
 Rezultatul real (`applied` / `rejected` + motiv) apare în câteva secunde în `GET /changes`.
+
+> **Kill-switch `ALERTS_ENABLED` (v2.12.0, implicit `false`):** cât timp alertele sunt oprite, worker-ul
+> e complet idle și **nu procesează coada Hermes**. Scrierile primesc tot `202 queued`, dar nu se aplică
+> (nu apar în `/changes`) până la repornirea alertelor; când coada se umple, API-ul răspunde `503`.
+> Un client poate detecta situația din `GET /status` (ultimul ciclu al worker-ului nu avansează / `stale`).
 
 ### Semantică
 - **Mute** ține până la următoarea zi de tranzacționare (worker-ul reactivează tot automat dimineața),
@@ -222,8 +227,8 @@ Apoi `sudo nginx -t && sudo systemctl reload nginx`. Verificare:
 | `app/api/hermes/v1/**/route.js` | Wrappere subțiri Next.js (un fișier per endpoint) |
 | `lib/hermes/handlers.mjs` | Handler-e (citire, validare, coadă) — fără dependențe Next.js |
 | `lib/hermes/auth.mjs` | Token-uri, comparație constant-time, răspunsuri JSON |
-| `lib/hermes/net.mjs` | Gărzi de rețea (proxy headers, Host) — folosite și de middleware |
-| `middleware.js` | Filtru de rețea pe `/api/hermes/*` |
+| `lib/hermes/net.mjs` | Gărzi de rețea (proxy headers, Host) — folosite și de `proxy.js` |
+| `proxy.js` | Filtru de rețea pe `/api/hermes/*` (Next 16: fostul `middleware.js`) |
 | `scripts/hermes-shared.mjs` | Cod comun site + worker: validare comenzi, inbox atomic, jurnal, config |
 | `scripts/price-alert-worker.mjs` | `applyHermesCommands()` + aplicarea override-urilor în `checkPrices` |
 | `scripts/test-hermes-api.mjs`, `scripts/test-hermes-worker.mjs` | Teste (rulate din `npm test`) |

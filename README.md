@@ -25,7 +25,7 @@ Prețurile pot fi și **editate manual** (click pe orice preț din tabel).
 
 ## Stack tehnic
 
-- **Next.js 14** (App Router) + React 18
+- **Next.js 16** (App Router, Turbopack) + React 19 — din v2.12.0 (Node ≥ 20.9; imagine Docker `node:24-alpine`)
 - **xlsx** pentru export Excel
 - Scraping cu regex pur (zero dependențe externe), `output: standalone`
 - Docker multi-stage + docker-compose
@@ -59,7 +59,7 @@ git pull
 docker compose up -d --build
 ```
 
-`--build` reconstruiește imaginea cu codul nou. Containerul rulează cu `restart: unless-stopped`, limite de 512 MB RAM / 1 CPU și healthcheck integrat.
+`--build` reconstruiește imaginea cu codul nou. **Notă v2.12.0:** worker-ul de alerte rămâne idle după deploy (`ALERTS_ENABLED=false` implicit) — vezi secțiunea de alerte de mai jos. Containerul rulează cu `restart: unless-stopped`, limite de 512 MB RAM / 1 CPU și healthcheck integrat.
 
 > Pentru a forța ignorarea cache-ului de build:
 > ```bash
@@ -79,6 +79,19 @@ curl -s http://localhost:3000/api/prices
 ---
 
 ## Alerte Telegram (scădere preț)
+
+### ⚠️ Alertele sunt OPRITE implicit (din v2.12.0)
+
+Worker-ul are un kill-switch `ALERTS_ENABLED`. În `docker-compose.yml` valoarea implicită e
+`false`, deci **după `docker compose up -d --build` worker-ul pornește, dar rămâne idle**: nu face
+niciun fetch extern și nu trimite **niciun** mesaj Telegram (alerte de preț, trend, semnale, 4GLD,
+anunțuri, sentiment, grafice, notificări Hermes, mesaje de start). În log apare o singură linie
+„Alerte OPRITE…”, iar containerul rămâne `Up` (nu intră în crash-loop).
+
+Repornire alerte: în `.env` pune `ALERTS_ENABLED=true` (acceptat: `true` / `1` / `yes`, indiferent
+de majuscule; orice altceva = oprit), apoi `docker compose up -d bet-alert-worker`. Oprire din nou:
+`ALERTS_ENABLED=false` + aceeași comandă. Cât timp alertele sunt oprite, comenzile Hermes de scriere
+rămân în coadă (`/data/hermes-inbox`) și se aplică la repornire.
 
 Un worker separat (`bet-alert-worker`, pornit automat de docker-compose) verifică prețurile
 **la fiecare 15 minute cât e bursa deschisă** (Luni–Vineri, 10:00–18:00, ora României) și trimite
@@ -191,6 +204,7 @@ Cererile venite prin nginx sunt respinse, iar vhost-ul public trebuie să conți
 | `NODE_ENV`            | `production`      | Mediul de execuție                           |
 | `TELEGRAM_BOT_TOKEN`  | —                 | Tokenul botului de la @BotFather (alerte)    |
 | `TELEGRAM_CHAT_ID`    | —                 | Chat ID-ul unde vin alertele                 |
+| `ALERTS_ENABLED`      | `false`           | Kill-switch worker: doar `true`/`1`/`yes` pornesc alertele |
 | `ALERT_INTERVAL_MIN`  | `15`              | La câte minute se verifică prețurile         |
 | `ALERT_DROP_STEP`     | `3`               | Pragul de scădere, în %                      |
 | `ALERT_RISE_STEP`     | `1`               | Pragul de creștere, în %                     |

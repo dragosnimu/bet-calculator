@@ -114,12 +114,16 @@ export function listPending(inbox) {
     return [];
   }
 }
+// Prefixul numelui (ms) e strict crescator in proces: doua comenzi puse in aceeasi milisecunda
+// altfel s-ar sorta dupa UUID (aleator) si s-ar aplica in alta ordine decat au venit.
+let lastSeqMs = 0;
 // Scrie atomic o comanda noua. Fisierul final apare doar dupa rename (worker-ul ignora .tmp).
 export function enqueueCommand(inbox, cmd, { now = new Date() } = {}) {
   ensureDir(inbox);
   const id = randomUUID();
   const entry = { v: CMD_VERSION, id, ts: now.toISOString(), source: HERMES_SOURCE, ...cmd };
-  const name = `${String(now.getTime()).padStart(13, "0")}-${id}.json`;
+  lastSeqMs = Math.max(now.getTime(), lastSeqMs + 1);
+  const name = `${String(lastSeqMs).padStart(13, "0")}-${id}.json`;
   const tmp = join(inbox, `.${name}.tmp`);
   writeFileSync(tmp, JSON.stringify(entry), { flag: "wx", mode: 0o600 });
   renameSync(tmp, join(inbox, name));

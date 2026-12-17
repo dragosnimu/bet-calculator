@@ -20,7 +20,7 @@ Un sistem în două părți pentru indicele **BET** (Bursa de Valori București)
 > **Important:** worker-ul este un instrument de **suport de decizie**, informativ. Nu execută ordine
 > și nu oferă recomandări personalizate de investiție. Decizia și execuția rămân ale utilizatorului.
 
-Stack: **Next.js 14** (App Router) + React 18 pentru site; **Node.js** pur pentru worker.
+Stack: **Next.js 16** (App Router) + React 19 pentru site (din v2.12.0; imagine `node:24-alpine`); **Node.js** pur pentru worker.
 Filozofie: **zero dependențe externe** în afară de `xlsx` (pe site) — tot restul folosește
 funcții native (`fetch`, `zlib`, `fs`). Nici scraping-ul BVB, nici graficele, nici apelul la Claude
 API nu aduc pachete noi.
@@ -83,7 +83,7 @@ Docker. Site-ul e expus pe portul host **3001**; worker-ul nu expune porturi.
 | `scripts/news.mjs` | Preluare știri (Google News RSS) + scorare sentiment (Claude API) |
 | `scripts/png-chart.mjs` | Generator de grafic linie → PNG, doar cu `zlib` |
 | `scripts/test.mjs` | Teste pre-deploy (structură, dependențe, Docker, securitate) |
-| `app/api/hermes/v1/**`, `lib/hermes/*`, `middleware.js` | **Hermes API** (local, cu token) — vezi [docs/HERMES_API.md](docs/HERMES_API.md) |
+| `app/api/hermes/v1/**`, `lib/hermes/*`, `proxy.js` (Next 16: fostul `middleware.js`, runtime Node.js) | **Hermes API** (local, cu token) — vezi [docs/HERMES_API.md](docs/HERMES_API.md) |
 | `scripts/hermes-shared.mjs` | Cod comun site + worker pentru comenzile Hermes (validare, inbox atomic, jurnal) |
 | `scripts/health-check.mjs` | Health check post-deploy |
 | `dockerfile` | Build multi-stage; imaginea rulează atât site-ul cât și worker-ul |
@@ -115,6 +115,11 @@ efectiv), nu „Ultimul pret". Vezi §6 pentru sursa exactă.
 ---
 
 ## 5. Worker-ul de alerte
+
+**Kill-switch `ALERTS_ENABLED`** (din v2.12.0, implicit OPRIT în docker-compose): doar `true`/`1`/`yes`
+pornesc buclele de mai jos. Altfel worker-ul loghează o singură linie „Alerte OPRITE” și rămâne idle
+(fără fetch, fără niciun mesaj Telegram, fără să iasă). Repornire: `ALERTS_ENABLED=true` în `.env`,
+apoi `docker compose up -d bet-alert-worker`.
 
 Un proces Node care rulează non-stop. Are două bucle:
 - **`priceLoop`** — la fiecare `ALERT_INTERVAL_MIN` (implicit 15 min): rulează, în ordine,
@@ -209,6 +214,7 @@ Toate se pun în `.env` (copiază din `.env.example`).
 | `NODE_ENV` | `production` | Mediul |
 | `TELEGRAM_BOT_TOKEN` | — | Token bot (@BotFather) — necesar pentru alerte |
 | `TELEGRAM_CHAT_ID` | — | Chat ID-ul unde vin alertele |
+| `ALERTS_ENABLED` | `false` | Kill-switch: doar `true`/`1`/`yes` pornesc worker-ul; altfel idle, fără fetch/Telegram |
 | `ALERT_INTERVAL_MIN` | `15` | Interval de verificare (minute) |
 | `ALERT_DROP_STEP` | `1` | Pragul de scădere (%) |
 | `ALERT_TZ` | `Europe/Bucharest` | Fus orar pentru programul bursei |
@@ -278,6 +284,8 @@ cd "/home/dragos.nimu/BET calculator/bet-deploy"
 git fetch origin && git reset --hard origin/main
 # completează .env (token Telegram, opțional ANTHROPIC_API_KEY / SENTIMENT_MODEL)
 docker compose up -d --build
+# v2.12.0+: worker-ul ramane IDLE (ALERTS_ENABLED=false implicit). Pornire alerte:
+#   ALERTS_ENABLED=true in .env, apoi: docker compose up -d bet-alert-worker
 ```
 
 Verificare:
@@ -302,6 +310,14 @@ docker compose logs --tail=20 bet-alert-worker
 - **Nu executa ordine.** Aplicația nu tranzacționează; toate alertele sunt informative.
 - **Rotește cheile expuse.** Dacă un token (GitHub/Telegram/Anthropic) a fost postat vreodată în
   clar, revocă-l și generează altul.
+- **Container hardening (v2.12.0).** `node:24-alpine` + `apk upgrade`, fără npm/yarn în imaginea
+  finală, user non-root; în compose: `no-new-privileges`, `cap_drop: ALL`, FS read-only (+ tmpfs).
+  `.dockerignore` exclude `.env*`, `token*.txt`, `telegram*.txt`, imagini, `.git`. Site-ul nu primește
+  secretele worker-ului (Telegram/Anthropic); worker-ul nu primește token-urile Hermes.
+- **Dependențe.** `xlsx` vine din tarball-ul oficial SheetJS 0.20.3 (fix CVE prototype pollution /
+  ReDoS din 0.18.5, care nu mai e reparat pe npm); `npm audit` = 0 vulnerabilități.
+  `cdn.sheetjs.com` e accesat **doar la build** (`npm ci` în Docker), nu la runtime; tarball-ul e
+  verificat prin hash-ul `sha512` (integrity) fixat în `package-lock.json`.
 - **Site public.** Nu expune date sau butoane de alerte pe site; controlul e privat, prin Telegram.
 
 ---
@@ -330,6 +346,7 @@ buclele doar când e executat direct (poate fi importat în teste).
 | 2.5 | **Faza 1** — motor de analiză tehnică + semnale STRONG_BUY/SELL cu grafic adnotat |
 | 2.6 | **Faza 2** — anunțuri oficiale BVB + fundamentale |
 | 2.7 | **Faza 3** — sentiment din știri (Google News + Claude API) |
+| 2.12 | Upgrade **Next.js 16** + React 19, `middleware.js` → `proxy.js`; kill-switch `ALERTS_ENABLED` (implicit oprit); audit securitate (xlsx 0.20.3, `node:24-alpine`, hardening container, header-e de securitate, anti prompt-injection la sentiment) |
 | 2.11 | **Hermes API** — API local cu token (citire prețuri/stare worker; mute, prag scădere, listă urmărită) |
 
 ---

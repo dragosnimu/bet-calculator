@@ -95,7 +95,7 @@ await testA("Autorizare pollTelegram + garda __proto__ (integration)", async () 
   }));
   const r = spawnSync(process.execPath, [join(here, "test-worker-authchild.mjs")], {
     env: {
-      ...process.env, TELEGRAM_BOT_TOKEN: "test-token", TELEGRAM_CHAT_ID: "111",
+      ...process.env, ALERTS_ENABLED: "true", TELEGRAM_BOT_TOKEN: "test-token", TELEGRAM_CHAT_ID: "111",
       ALERT_STATE_FILE: stateFile, ANNOUNCE_ENABLED: "false", SENTIMENT_ENABLED: "false",
       TREND_ENABLED: "false", SIGNAL_ENABLED: "false", MARKET_OPEN_HOUR: "0", MARKET_CLOSE_HOUR: "0",
     },
